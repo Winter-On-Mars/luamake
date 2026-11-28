@@ -416,7 +416,7 @@ auto run_command(Command const command, int argc, char **argv) noexcept
   case Command::NEW:
     [[fallthrough]];
   case Command::HELP:
-    unreachable();
+    luamake::unreachable();
   }
   luamake::threads.deinit();
   luamake::builtins::mods.deinit();
