@@ -5,7 +5,6 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <iostream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/wait.h>
@@ -13,6 +12,7 @@
 
 #include "luamake_builtins.hpp"
 
+namespace luamake {
 // source = [[https://en.cppreference.com/w/cpp/utility/unreachable]]
 [[noreturn]] auto unreachable() noexcept -> void {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -22,7 +22,7 @@
 #endif
 }
 
-namespace luamake::os {
+namespace os {
 static auto counter = std::atomic<size_t>{};
 auto call(std::string_view const cmd) noexcept -> int {
 #ifndef PERF_TESTING
@@ -86,4 +86,5 @@ auto call(std::string_view const cmd) noexcept -> int {
   return 0;
 #endif
 }
-} // namespace luamake::os
+} // namespace os
+} // namespace luamake
