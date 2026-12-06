@@ -147,7 +147,7 @@ struct MacroStorage {
   pp::StringSet defs;
 };
 
-enum class Interned {
+enum class Interned : u32 {
   roots = 1 << 0,
   compiler = 1 << 1,
   name = 1 << 2,
@@ -177,7 +177,7 @@ auto constexpr operator|=(Interned &a, Interned const &b) noexcept
 // section and an include header section, to be used later when compiling +
 // generating compile_commands.json
 struct Module final {
-  enum class Module_t {
+  enum class Module_t : u32 {
     EXE,
     STATIC,
     DYNAMIC,
