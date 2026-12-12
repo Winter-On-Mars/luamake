@@ -5,16 +5,13 @@
 #include "luamake_file.hpp"
 #include "luamake_strings.hpp"
 
-#include <array>
 #include <bit>
-#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <memory>
 #include <span>
-#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <variant>
@@ -26,8 +23,6 @@
 
 // non portable section :)
 #include <endian.h>
-
-#define STRINGIFY(A) #A
 
 // NOTE: this is a really bad idea, but what we'll do is create an actual file
 // format for this, with a header table and everything, then just have our stuff
@@ -44,233 +39,7 @@
  */
 
 namespace fs = std::filesystem;
-
 namespace luamake::spl {
-namespace {
-struct ByteBuffer {
-  ByteBuffer() noexcept;
-  ByteBuffer(std::unique_ptr<u8[]> &&, size_t const) noexcept;
-  std::unique_ptr<u8[]> buffer = nullptr;
-  size_t cur = 0;
-  size_t cap = 0;
-
-  auto resize(size_t at_least = 0) -> void;
-
-  template <class T, std::endian end = std::endian::native>
-    requires std::integral<std::remove_cvref_t<T>>
-  [[nodiscard]]
-  auto read() -> T;
-
-  template <class T>
-  [[nodiscard]] auto readv(size_t const number) -> std::unique_ptr<T[]>;
-
-  template <std::endian> auto write(std::integral auto) -> void;
-  template <class T, std::endian> auto writev(std::span<T const> const) -> void;
-  template <class T, std::endian> auto writev(std::span<T> const) -> void;
-
-  auto check(size_t const n_bytes, std::string_view const type) -> void;
-};
-
-ByteBuffer::ByteBuffer() noexcept
-    : buffer(std::make_unique<u8[]>(1 << 16)), cur(0), cap(1 << 16) {}
-
-ByteBuffer::ByteBuffer(std::unique_ptr<u8[]> &&buffer,
-                       size_t const size) noexcept
-    : buffer(std::move(buffer)), cur(0), cap(size) {}
-
-auto ByteBuffer::resize(size_t at_least) -> void {
-  auto const new_cap = 3 * cap / 2 + at_least;
-  auto new_buffer = std::make_unique<u8[]>(new_cap);
-  memcpy(new_buffer.get(), buffer.get(), cur);
-  buffer = std::move(new_buffer);
-  cap = new_cap;
-}
-
-template <class T, std::endian end>
-  requires std::integral<std::remove_cvref_t<T>>
-[[nodiscard]]
-auto ByteBuffer::read() -> T {
-  check(sizeof(T), STRINGIFY(T));
-  auto res = T{};
-  memcpy(&res, buffer.get() + cur, sizeof(T));
-  cur += sizeof(std::remove_cvref_t<T>);
-  return hto<end>(res);
-}
-
-template <class T>
-[[nodiscard]]
-auto ByteBuffer::readv(size_t const number) -> std::unique_ptr<T[]> {
-  check(number * sizeof(T), "vectorized read");
-  auto res = std::make_unique<T[]>(number);
-  memcpy(res.get(), buffer.get() + cur, number * sizeof(T));
-  cur += number * sizeof(T);
-  return res;
-}
-
-template <std::endian end = std::endian::native>
-auto ByteBuffer::write(std::integral auto t) -> void {
-  [[unlikely]]
-  if (cur + sizeof(t) >= cap)
-    resize(sizeof(t));
-  auto const bswap = hto<end>(t);
-  ::memcpy(buffer.get() + cur, &bswap, sizeof(t));
-  cur += sizeof(t);
-}
-
-template <class T, std::endian end = std::endian::native>
-auto ByteBuffer::writev(std::span<T const> const span) -> void {
-  [[unlikely]]
-  if (cur + sizeof(decltype(span.size())) + span.size_bytes() >= cap)
-    resize(sizeof(decltype(span.size())) + span.size_bytes());
-  auto const bswap = hto<end>(span.size());
-  ::memcpy(buffer.get() + cur, &bswap, sizeof(decltype(span.size())));
-  ::memcpy(buffer.get() + cur + sizeof(decltype(span.size())), span.data(),
-           span.size_bytes());
-  cur += sizeof(decltype(span.size())) + span.size_bytes();
-}
-
-// ?????
-template <class T, std::endian end = std::endian::native>
-auto ByteBuffer::writev(std::span<T> const span) -> void {
-  [[unlikely]]
-  if (cur + sizeof(decltype(span.size())) + span.size_bytes() >= cap)
-    resize(sizeof(decltype(span.size())) + span.size_bytes());
-  auto const bswap = hto<end>(span.size());
-  ::memcpy(buffer.get() + cur, &bswap, sizeof(decltype(span.size())));
-  ::memcpy(buffer.get() + cur + sizeof(decltype(span.size())), span.data(),
-           span.size_bytes());
-  cur += sizeof(decltype(span.size())) + span.size_bytes();
-}
-
-auto ByteBuffer::check(size_t const amount, std::string_view const type)
-    -> void {
-  [[unlikely]]
-  if (cur + amount > cap) {
-    throw std::runtime_error(std::format(
-        "Attempting to read [{0:} ({0:x})] bytes for [{1:}], but not enough "
-        "bytes available in buffer. Current position in buffer = [{2:}], size "
-        "of buffer = [{3:}].",
-        amount, type, cur, cap));
-  }
-}
-} // namespace
-
-// TODO: idk just move the ByteBuffer out that way we don't need to pass it to
-// every ctor
-template <class T> struct Serializer<std::span<T>> {
-  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
-  auto serialize(std::span<T const>) -> void;
-  ByteBuffer &bytes;
-};
-
-template <typename T>
-  requires std::convertible_to<T, std::string_view>
-struct Serializer<T> {
-  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
-  auto serialize(std::string_view const) -> void;
-  ByteBuffer &bytes;
-};
-
-template <class T>
-auto Serializer<std::span<T>>::serialize(std::span<T const> const span)
-    -> void {
-  auto const span_size = span.size();
-  bytes.write(span_size);
-  auto str_serializer = Serializer<std::string_view>(bytes);
-  for (auto i = size_t{}; i < span_size; ++i) {
-    // this this causes an issue, but we'll test it
-    str_serializer.serialize(std::string_view(span[i]));
-  }
-}
-
-template <class T>
-  requires std::convertible_to<T, std::string_view>
-auto Serializer<T>::serialize(std::string_view const str) -> void {
-  // NOTE: writev writes the number of elements of the span, not the number of
-  // bytes (although on linux (and maybe mac?) sizeof(char) == sizeof(byte))
-  // either way it means we don't have to write the strings size here
-  bytes.writev(std::span{str.data(), str.size() * sizeof(char)});
-}
-
-template <> struct Serializer<builtins::Module::Module_t> {
-  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
-  auto serialize(builtins::Module::Module_t const t) -> void {
-    auto const mod_t =
-        static_cast<std::underlying_type_t<builtins::Module::Module_t>>(t);
-    bytes.write(mod_t);
-  }
-  ByteBuffer &bytes;
-};
-
-template <> struct Serializer<builtins::Module::DepTree> {
-  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
-  ByteBuffer &bytes;
-
-  auto serialize(builtins::Module::DepTree const &tree) -> void {
-    auto str_serializer = Serializer<std::string_view>(bytes);
-    str_serializer.serialize(tree.all_paths.view());
-    // NOTE: because i'm fucking stupid with my api design, writev writes the
-    // size of the array, but readv doesn't read the size :)
-    // so we use that fact to have writev write tree.num_files, then manually
-    // read it later maybe in a v3 i stop being dumb but that's not likely to
-    // happen :)
-    // bytes.write(tree.num_files);
-    // NOTE: this *should* involve an
-    // endian swap, but because this has size 1, it's fine and we can do this
-    // writev
-    static_assert(sizeof(builtins::Module::DepTree::SourceFile_t) == 1);
-    bytes.writev(std::span{tree.types.get(), tree.num_files});
-    for (auto &&files : std::span{tree.files.get(), tree.num_files}) {
-      bytes.write(files.start);
-      bytes.write(files.end);
-    }
-    for (auto i = size_t{}; i < tree.num_files; ++i) {
-      auto const dep_size = tree.deps[i].size();
-      bytes.write(dep_size);
-      for (auto &&dep : tree.deps[i]) {
-        bytes.write(dep);
-      }
-    }
-    for (auto &&hashes : std::span{tree.hashes.get(), tree.num_files}) {
-      bytes.write(hashes);
-    }
-  }
-};
-
-// NOTE: if we were writing a library, then this would be something that we
-// write in the luamake_builtins file, and we just expose an api for it, not
-// saying i won't do that, but for now we're just trying to make this work
-// with gcc
-template <> struct Serializer<builtins::Module> {
-  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
-  auto serialize(builtins::Module const &mod) -> void {
-    auto type_serializer = Serializer<builtins::Module::Module_t>(bytes);
-    type_serializer.serialize(mod.type);
-
-    auto str_serializer = Serializer<std::string_view>(bytes);
-    str_serializer.serialize(mod.get_compiler());
-    str_serializer.serialize(mod.get_name());
-    str_serializer.serialize(mod.get_install_dir());
-
-    auto span_serializer = Serializer<std::span<std::string_view>>(bytes);
-    if (mod.type == builtins::Module::Module_t::EXE) {
-      str_serializer.serialize(mod.get_exe_root());
-    } else {
-      span_serializer.serialize(mod.get_roots());
-    }
-    span_serializer.serialize(mod.get_headers());
-    span_serializer.serialize(mod.get_includes());
-    span_serializer.serialize(mod.get_sys_includes());
-    span_serializer.serialize(mod.get_links());
-    span_serializer.serialize(mod.get_sys_links());
-
-    auto tree_serializer = Serializer<builtins::Module::DepTree>(bytes);
-    tree_serializer.serialize(mod.tree);
-  }
-
-  ByteBuffer &bytes;
-};
-
 template <> struct Deserializer<std::string> {
   Deserializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
   auto deserialize() -> std::string {
@@ -278,9 +47,9 @@ template <> struct Deserializer<std::string> {
     auto const size = bytes.read<size_t>();
     bytes.check(size * sizeof(char), "std::string");
     res.reserve(size);
-    res.assign(bytes.buffer.get() + bytes.cur,
-               bytes.buffer.get() + bytes.cur + size);
-    bytes.cur += size * sizeof(char);
+    res.assign(bytes.bytes.get() + bytes.size,
+               bytes.bytes.get() + bytes.size + size);
+    bytes.size += size * sizeof(char);
     return res;
   }
   ByteBuffer &bytes;
@@ -317,9 +86,9 @@ template <> struct Deserializer<OwnedString> {
     bytes.check(size * sizeof(char), "OwnedString");
     auto buf = static_cast<char *>(malloc(size * sizeof(char)));
     auto res = OwnedString(buf, size);
-    memcpy(res.buffer, bytes.buffer.get() + bytes.cur, size * sizeof(char));
+    ::memcpy(res.buffer, bytes.bytes.get() + bytes.size, size * sizeof(char));
     res.size = size;
-    bytes.cur += size * sizeof(char);
+    bytes.size += size * sizeof(char);
     return res;
   }
   ByteBuffer &bytes;
@@ -467,15 +236,15 @@ MyOwnCache::MyOwnCache(builtins::Module const &mod,
   write(version);
   // TODO: do some bounds checking here, but it should be fine because default
   // size is 1 << 16, and this should be at the beginning of the buffer
-  table = new (buffer.get() + cur) Table();
-  cur += sizeof(Table);
+  table = new (bytes.get() + size) Table();
+  size += sizeof(Table);
 
-  (*table)[tbl::Indices::mods].start = hto<std::endian::big>(cur);
-  auto mod_cereal = Serializer<builtins::Module>(*this);
-  mod_cereal.serialize(mod);
+  (*table)[tbl::Indices::mods].start = hto<std::endian::big>(size);
+  // auto mod_cereal = Serializer<builtins::Module>(*this);
+  // mod_cereal.serialize(mod);
 
-  (*table)[tbl::Indices::files].start = hto<std::endian::big>(cur);
-  auto los_cereal = Serializer<std::span<std::string_view>>(*this);
+  (*table)[tbl::Indices::files].start = hto<std::endian::big>(size);
+  auto los_cereal = Serializer<std::vector<std::string_view>>(*this);
   los_cereal.serialize(ftc);
 }
 
@@ -483,6 +252,7 @@ MyOwnCache::MyOwnCache(builtins::Module const &mod,
 // fails to link, we should only try and relink
 // TODO: put this comment in the modules because that's where it's actually
 // needed and where we'll have to worry about it
+/*
 auto serialize(builtins::Module const &mod,
                std::span<std::string_view const> &&compiled_files,
                std::filesystem::path const &path) noexcept(false) -> void {
@@ -518,6 +288,7 @@ auto serialize(builtins::Module const &mod,
                            path.string(), bytes.cur);
 #endif // DEBUG_SPL
 }
+*/
 
 // will also throw if there's some big error
 auto deserialize(fs::path const &path)
