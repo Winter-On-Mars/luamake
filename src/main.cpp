@@ -1087,7 +1087,10 @@ static auto compile_commands_json(lua_State *const state) noexcept -> exit_t {
       ferror_message("Unable to make file %s", cc_json_path.c_str());
       return exit_t::internal_error;
     }
-    cc_json.write(cc_json_string.c_str(), cc_json_string.size(), 1);
+    if (cc_json.write(cc_json_string.c_str(), cc_json_string.size(), 1) !=
+        cc_json_string.size()) {
+      return exit_t::internal_error;
+    }
   }
   return exit_t::ok;
 }

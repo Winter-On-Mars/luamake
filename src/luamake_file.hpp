@@ -119,6 +119,7 @@ struct File final {
   operator FILE *() const noexcept { return file; }
 #endif
 
+  [[nodiscard]]
   auto write(void const *__restrict ptr, size_t size, size_t amount) noexcept
       -> size_t {
 #ifdef __unix__
@@ -129,6 +130,7 @@ struct File final {
   }
 
   /// @return returns the amount read from the file stream
+  [[nodiscard]]
   auto read(void *__restrict dest, size_t size, size_t n) noexcept -> size_t {
 #ifdef __unix__
     return static_cast<size_t>(::read(fd, dest, size * n));
@@ -147,6 +149,7 @@ struct File final {
 
   // TODO: add better error handling
   // doesn't reset the file, consumes the entire content
+  [[nodiscard]]
   auto dump_content() noexcept -> std::pair<size_t, std::unique_ptr<u8[]>> {
 #ifdef __unix__
     struct ::stat file_stats = {};
