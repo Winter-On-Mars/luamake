@@ -737,13 +737,6 @@ auto install_impl(lua_State *state) -> int {
           [pp = parent_path.parent_path().string()](auto &&a, auto &&n) {
             return std::format("{} {}/{}", a, pp, n);
           });
-      /*
-      auto const formatted_files = std::accumulate(
-          mod.headers.begin(), mod.headers.end(), std::string(),
-          [pp = parent_path.parent_path().string()](auto &&e, auto &&next) {
-            return std::format("{} {}/{}", e, pp, next.string());
-          });
-          */
 
       auto const copy_headers = std::format(
           "cp --target-directory={} {}",
@@ -805,6 +798,10 @@ auto constexpr get_required_field(lua_State *state, int index,
     if (field_t == LUA_TSTRING) {
       auto size = size_t{};
       auto const str = lua_tolstring(state, -1, &size);
+      if (str == nullptr) {
+        throw std::runtime_error(
+            std::format("Unable to convert value `{}` to string", name));
+      }
       auto const res = std::string(str, size);
       lua_pop(state, 1);
       return res;
@@ -829,7 +826,7 @@ auto constexpr get_required_field(lua_State *state, int index,
       auto const str = lua_tolstring(state, -1, &size);
       if (str == nullptr) {
         throw std::runtime_error(
-            std::format("unable to convert value `{}` to string", name));
+            std::format("Unable to convert value `{}` to string", name));
       }
       return std::string_view{str, size};
     } else {
@@ -880,16 +877,6 @@ auto constexpr concat_lua_array(lua_State *state, int index,
   }
   lua_pop(state, static_cast<int>(len + 1));
   return res;
-}
-
-template <class T>
-auto constexpr add_unique(std::vector<T> &to, std::span<T const> const from)
-    -> void {
-  for (auto &&path : from) {
-    if (std::find(to.cbegin(), to.cend(), path) == to.cend()) {
-      to.push_back(path);
-    }
-  }
 }
 } // namespace
 
