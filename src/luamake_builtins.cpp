@@ -106,7 +106,73 @@ namespace fs = std::filesystem;
 // don't need to necessarily worry about popping from the stack to keep the
 // stack clean, see the lua docs for more info
 namespace luamake {
-// we use the call stack as a way to keep track of this variable
+namespace spl {
+template <> struct Serializer<builtins::Module::DepTree> {
+  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
+  ByteBuffer &bytes;
+
+  auto serialize(builtins::Module::DepTree const &tree) -> void {
+    auto str_serializer = Serializer<std::string_view>(bytes);
+    str_serializer.serialize(tree.all_paths.view());
+    // NOTE: because i'm fucking stupid with my api design, writev writes the
+    // size of the array, but readv doesn't read the size :)
+    // so we use that fact to have writev write tree.num_files, then manually
+    // read it later maybe in a v3 i stop being dumb but that's not likely to
+    // happen :)
+    // bytes.write(tree.num_files);
+    // NOTE: this *should* involve an
+    // endian swap, but because this has size 1, it's fine and we can do this
+    // writev
+    static_assert(sizeof(builtins::Module::DepTree::SourceFile_t) == 1);
+    bytes.writev(std::span{tree.types.get(), tree.num_files});
+    for (auto &&files : std::span{tree.files.get(), tree.num_files}) {
+      bytes.write(files.start);
+      bytes.write(files.end);
+    }
+    for (auto i = size_t{}; i < tree.num_files; ++i) {
+      auto const dep_size = tree.deps[i].size();
+      bytes.write(dep_size);
+      for (auto &&dep : tree.deps[i]) {
+        bytes.write(dep);
+      }
+    }
+    for (auto &&hashes : std::span{tree.hashes.get(), tree.num_files}) {
+      bytes.write(hashes);
+    }
+  }
+};
+
+template <> struct Serializer<builtins::Module> {
+  Serializer(ByteBuffer &bytes) noexcept : bytes(bytes) {}
+  auto serialize(builtins::Module const &mod) -> void {
+    auto type_serializer = Serializer<builtins::Module::Module_t>(bytes);
+    type_serializer.serialize(mod.type);
+
+    auto str_serializer = Serializer<std::string_view>(bytes);
+    str_serializer.serialize(mod.get_compiler());
+    str_serializer.serialize(mod.get_name());
+    str_serializer.serialize(mod.get_install_dir());
+
+    auto span_serializer = Serializer<std::vector<std::string_view>>(bytes);
+    if (mod.type == builtins::Module::Module_t::EXE) {
+      str_serializer.serialize(mod.get_exe_root());
+    } else {
+      span_serializer.serialize(mod.get_roots());
+    }
+    span_serializer.serialize(mod.get_headers());
+    span_serializer.serialize(mod.get_includes());
+    span_serializer.serialize(mod.get_sys_includes());
+    span_serializer.serialize(mod.get_links());
+    span_serializer.serialize(mod.get_sys_links());
+
+    auto tree_serializer = Serializer<builtins::Module::DepTree>(bytes);
+    tree_serializer.serialize(mod.tree);
+  }
+  ByteBuffer &bytes;
+};
+} // namespace spl
+
+// NOTE: we use the call stack as a way to keep track of this variable
 // also it's not named the best(?), i can't think of a better name for it rn
 // though :)
 // NOTE: this variable *should* only be accessed through synchronous
@@ -543,9 +609,6 @@ auto install_impl(lua_State *state) -> int {
   });
   */
 
-  // TODO: try to move these calls to create directory to be do when the
-  // initial project is set up, that way we don't have to worry about trying
-  // to make them everytime which will slow things down on average
   // TODO: update these functions to throw exceptions
   // TODO: see if there is a performance increase by checking if the
   // directory is made and not making it if it is most of the time the
@@ -556,17 +619,17 @@ auto install_impl(lua_State *state) -> int {
       fs::path(std::format("{}/{}.o", mod.get_install_dir(), mod.get_name()));
   auto ec = std::error_code{};
   if (fs::create_directories(install_dir, ec); ec) {
-    // TODO: update to push the ec message
-    std::cerr << ec.message() << LM_NL;
-    lua_pushfstring(state, "Unable to create directory [%s]",
-                    install_dir.c_str());
+    lua_pushfstring(state,
+                    "Unable to create directory [%s]" LM_NL "\tInfo: [%s]",
+                    install_dir.c_str(), ec.message().c_str());
     return lua_error(state);
   }
   auto const cache_dir =
       fs::path(std::format("{}/__luamake_cache", mod.get_install_dir()));
   if (fs::create_directories(cache_dir, ec); ec) {
-    std::cerr << ec.message() << LM_NL;
-    lua_pushstring(state, "Unable to create directory");
+    lua_pushfstring(state,
+                    "Unable to create cache directory" LM_NL "\tInfo: [%s]",
+                    ec.message().c_str());
     return lua_error(state);
   }
 
@@ -636,7 +699,11 @@ auto install_impl(lua_State *state) -> int {
           }
           auto compiled_files = builtins::mods.get_all_compiled_files(idx);
           auto const &mod = builtins::mods.module_at(idx);
-          spl::serialize(mod, std::move(compiled_files), cache_path);
+          auto const bytes = spl::serialize(mod, std::move(compiled_files),
+                                            builtins::mods.state_at(idx));
+          auto file =
+              File(cache_path, File::WRITE | File::CREATE | File::BINARY);
+          (void)file.write(bytes.bytes.get(), bytes.size, 1);
         }
       }
 
