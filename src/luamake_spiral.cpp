@@ -45,79 +45,8 @@
 
 namespace fs = std::filesystem;
 
-namespace luamake {
-// stolen (and slightly modified from)
-// https://stackoverflow.com/a/69302415
-// with some ideas from
-// https://github.com/arturbac/simple_enum
-template <class T> struct EnumInfo {};
-
-// NOTE: +1 because ...
-template <class T, class Enum>
-struct EnumArray : std::array<T, EnumInfo<Enum>::max + 1> {
-  static auto constexpr max = EnumInfo<Enum>::max + 1;
-  using value_type = T;
-  using reference = value_type &;
-  using const_reference = value_type const &;
-  static_assert(
-      std::same_as<value_type, typename ::std::array<T, max>::value_type>);
-
-  auto constexpr operator[](Enum e) -> reference {
-    return ::std::array<T, max>::operator[](
-        static_cast<std::underlying_type_t<Enum>>(e));
-  }
-  auto constexpr operator[](Enum e) const -> const_reference {
-    return ::std::array<T, max>::operator[](
-        static_cast<std::underlying_type_t<Enum>>(e));
-  }
-};
-} // namespace luamake
-
 namespace luamake::spl {
 namespace {
-template <std::endian endian>
-auto constexpr hto(std::integral auto x) -> decltype(x) {
-  if constexpr (endian == std::endian::native) {
-    return x;
-  }
-
-  if constexpr (sizeof(decltype(x)) == 1) {
-    return x;
-  }
-  if constexpr (sizeof(decltype(x)) == 2) {
-    return decltype(x)((x & 0xff00) >> 8) | decltype(x)((x & 0x00ff) << 8);
-  }
-  if constexpr (sizeof(decltype(x)) == 4) {
-    return decltype(x)((x & 0xff000000) >> 24) |
-           decltype(x)((x & 0x00ff0000) >> 8) |
-           decltype(x)((x & 0x0000ff00) << 8) |
-           decltype(x)((x & 0x000000ff) << 24);
-  }
-  if constexpr (sizeof(decltype(x)) == 8) {
-    return decltype(x)((x & 0xff00000000000000) >> 56) |
-           decltype(x)((x & 0x00ff000000000000) >> 40) |
-           decltype(x)((x & 0x0000ff0000000000) >> 24) |
-           decltype(x)((x & 0x000000ff00000000) >> 8) |
-           decltype(x)((x & 0x00000000ff000000) << 8) |
-           decltype(x)((x & 0x0000000000ff0000) << 24) |
-           decltype(x)((x & 0x000000000000ff00) << 40) |
-           decltype(x)((x & 0x00000000000000ff) << 56);
-  }
-  throw;
-}
-
-// my machine is little endian
-static_assert(hto<std::endian::little>(u32{0xff32ff00}) == u32{0xff32ff00});
-static_assert(hto<std::endian::big>(u8{0xff}) ==
-              hto<std::endian::little>(u8{0xff}));
-static_assert(hto<std::endian::big>(u16{0xffee}) == u16{0xeeff});
-static_assert(hto<std::endian::big>(u16{0x16f1}) == u16{0xf116});
-static_assert(hto<std::endian::big>(u32{0x12345678}) == u32{0x78563412});
-static_assert(hto<std::endian::big>(u64{0x00000000000000ff}) ==
-              u64{0xff00000000000000});
-static_assert(hto<std::endian::big>(u64{0x123456789abcdef0}) ==
-              u64{0xf0debc9a78563412});
-
 struct ByteBuffer {
   ByteBuffer() noexcept;
   ByteBuffer(std::unique_ptr<u8[]> &&, size_t const) noexcept;
