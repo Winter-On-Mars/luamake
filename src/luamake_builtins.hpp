@@ -480,7 +480,7 @@ public:
 // this does lead to a fun issues where we have to worry about which mutex
 // refers to what, but for now we won'tworry about it
 struct LakeModules final {
-  enum class ModState {
+  enum class ModState : u32 {
     uninitialized,
     compiled,
     ready_for_final_compile,
