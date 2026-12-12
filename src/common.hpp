@@ -97,6 +97,8 @@
 #define LM_DBG(...)
 #endif // DEBUG
 
+#define LM_STRINGIFY(A) #A
+
 namespace luamake {
 [[noreturn]] auto unreachable() noexcept -> void;
 
